@@ -1,7 +1,13 @@
 name: CC Switch Multi
 on:
+  push:
+    branches: [multi-device]
+    paths:
+      - .github/workflows/multi-device.yml
+      - package.json
   schedule:
-    - cron: "23 2 * * *"
+    # GitHub can delay or drop individual scheduled events. Recheck every 8 hours.
+    - cron: "17 3,11,19 * * *"
   workflow_dispatch:
     inputs:
       artifact_run:
@@ -59,9 +65,12 @@ jobs:
             if git ls-files -u -- src-tauri/tauri.conf.json | grep -q .; then
               base=$(git merge-base HEAD "$stable")
               file=src-tauri/tauri.conf.json
-              # Only resolve a version-only change automatically.
-              diff <(git show "$base:$file" | jq -S 'del(.version)') <(git show "$stable:$file" | jq -S 'del(.version)')
-              git show "HEAD:$file" | sed -E 's/^  "version": "[^"]+",/  "version": "'"$version"'",/' > "$file"
+              # Normalize the adjacent version line, then merge unrelated upstream settings.
+              for rev in "$base" HEAD; do
+                git show "$rev:$file" | sed -E 's/^  "version": "[^"]+",/  "version": "'"$version"'",/' > "$RUNNER_TEMP/$rev.json"
+              done
+              git show "$stable:$file" > "$RUNNER_TEMP/stable.json"
+              git merge-file -p "$RUNNER_TEMP/HEAD.json" "$RUNNER_TEMP/$base.json" "$RUNNER_TEMP/stable.json" > "$file"
               git add "$file"
             fi
             if test -n "$(git diff --name-only --diff-filter=U)"; then
@@ -69,12 +78,17 @@ jobs:
               echo "::error::Merge conflict. No changes were pushed."
               exit 1
             fi
-            test "$(jq -r .version package.json)" = "$version"
-            test "$(jq -r .version src-tauri/tauri.conf.json)" = "$version"
+          fi
+          test "$(jq -r .version package.json)" = "$version"
+          jq -e --arg version "$version" '
+            .version == $version and .productName == "CC Switch Multi" and
+            .identifier == "com.reiasu2.ccswitch.multi" and
+            .bundle.createUpdaterArtifacts == false and .plugins.updater.endpoints == []
+          ' src-tauri/tauri.conf.json
+          if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
             git commit -m "Merge official stable $tag into multi-device"
             git push origin HEAD:refs/heads/multi-device
           fi
-          test "$(jq -r .version src-tauri/tauri.conf.json)" = "$version"
           # Multi has four patch releases after the initial upstream-based build.
           # Keep the upstream version in source control for future merges.
           echo "upstream=$version" >> "$GITHUB_OUTPUT"
@@ -152,7 +166,7 @@ jobs:
           NODE
           pnpm install --frozen-lockfile
           pnpm typecheck
-          TZ=Asia/Tokyo pnpm test:unit tests/lib/usageRange.test.ts tests/components/DeviceUsage.test.ts tests/components/UsageDashboard.smoke.test.tsx tests/components/UsageTrendChart.test.ts tests/components/UsageDateRangePicker.test.tsx
+          TZ=Asia/Tokyo pnpm test:unit tests/lib/usageRange.test.ts tests/components/DeviceUsage.test.ts tests/components/UsageDashboard.smoke.test.tsx tests/components/UsageTrendChart.test.ts tests/components/UsageDateRangePicker.test.tsx tests/components/RequestDetailPanel.test.tsx tests/contexts/UpdateContext.autoUpdate.test.tsx
       - name: Cache Rust dependencies by target
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
@@ -182,7 +196,7 @@ jobs:
         run: |
           pnpm build:renderer
           if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- commands::device_sync:: database::dao::usage_rollup:: services::usage_stats::tests::test_get_daily_trends services::usage_stats::tests::test_get_first_usage_date services::usage_stats::tests::test_get_usage_summary_excludes_partial_rollup
+          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- commands::device_sync:: database::dao::usage_rollup:: services::usage_stats::tests::test_get_daily_trends services::usage_stats::tests::test_get_first_usage_date services::usage_stats::tests::test_get_usage_summary_excludes_partial_rollup stepcode_migration_adds_enabled_stepcode_to_v31_and_fresh_databases
       - name: Build Apple Silicon app
         if: matrix.arch == 'aarch64-apple-darwin'
         run: |
@@ -244,6 +258,7 @@ jobs:
           set -euo pipefail
           ditto -x -k arm-app.zip .
           app="CC Switch Multi.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "${{ needs.sync.outputs.version }}"
           bin="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
           lipo -create "$bin" intel-bin -output universal
           install -m 755 universal "$bin"
@@ -291,4 +306,6 @@ jobs:
           fi
           test "$actual" = "$SOURCE"
           shasum -a 256 -c SHA256SUMS.txt
-          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于官方稳定版 v${UPSTREAM}。本机与跨设备用量统一按北京时间（UTC+8）统计，修正不同时区导致的跨日多算或漏算。建议所有设备更新，无需重新配对。支持导出及导入个人恢复码。更换同系统设备前，请先导出恢复码并停止旧机同步。恢复码不含 GitHub 令牌和聊天原文。在「用量统计 → 设备同步」选择汇总设备或仅上传用量。每 30 秒检查一次，增量上传到独立 GitHub 私有仓库。无需外部同步工具。请先退出旧版再打开新版。此为个人构建，未经 Windows 代码签名或 Apple 公证。"
+          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于[官方稳定版 v${UPSTREAM}](https://github.com/farion1231/cc-switch/releases/tag/v${UPSTREAM})。保留设备同步、分设备用量和北京时间统计。更新提示和数据库不兼容页面均指向 CC Switch Multi。
+
+          请先退出正在运行的 CC Switch 和 CC Switch Multi，再安装对应系统的包。已有设备无需重新配对。Windows 使用 x64 MSI，macOS 通用包支持 Apple 芯片和 Intel。请用 SHA256SUMS.txt 核验下载。个人构建，未经 Windows 代码签名或 Apple 公证。"

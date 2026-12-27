@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
 import { settingsApi } from "@/lib/api";
-import { useWorkbuddyStatus } from "@/hooks/useAppDisplayOrder";
+import { isToolPresent, useWorkbuddyStatus } from "@/hooks/useAppDisplayOrder";
 import type { InstallMethod, ToolInstallationReport } from "@/lib/api/settings";
 import { getToolInstallSourceLabel } from "@/components/settings/ToolInstallRow";
 import { copyText } from "@/lib/clipboard";
@@ -197,11 +197,23 @@ export function InstallCommandsDialog({
     : PLATFORM_LABELS[platform];
 
   const selectedEnvironment = isWsl ? "wsl" : platform;
-  const requiresManualUpdate =
-    environment?.manual_update_only &&
-    environment.env_type === selectedEnvironment;
-  const manualUpdate =
-    manualUpdateRequested && tool === initialTool && requiresManualUpdate;
+  const matchesDetectedEnvironment =
+    Boolean(environment) && environment?.env_type === selectedEnvironment;
+  const manualUpdate = Boolean(
+    manualUpdateRequested && tool === initialTool && matchesDetectedEnvironment,
+  );
+  const dialogReport = isDesktopInstallApp(tool)
+    ? undefined
+    : installationReports?.[tool];
+  const requiresManualUpdate = Boolean(
+    manualUpdate ||
+      (matchesDetectedEnvironment &&
+        (environment?.manual_update_only ||
+          // Step Code requires a verified update target even when no CLI is installed.
+          (dialogReport?.unmanaged &&
+            (tool !== "step" || isToolPresent(environment, dialogReport))) ||
+          isPrereleaseVersion(environment?.version))),
+  );
   const prereleaseUpdate = Boolean(
     manualUpdate &&
       tool === "opencode" &&

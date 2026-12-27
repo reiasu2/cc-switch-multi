@@ -365,19 +365,23 @@ impl RequestForwarder {
         let mut stream = Box::pin(response.bytes_stream());
         let mut replay_chunks: Vec<Bytes> = Vec::new();
         let mut sse = crate::proxy::sse::SseBuffer::new();
+        // This is a priming *deadline*, not a per-chunk idle timeout. A gateway that
+        // keeps emitting lifecycle events without producing output must not reset
+        // the first-byte budget indefinitely.
+        let deadline = (!self.streaming_first_byte_timeout.is_zero())
+            .then(|| tokio::time::Instant::now() + self.streaming_first_byte_timeout);
 
         loop {
-            let next = if self.streaming_first_byte_timeout.is_zero() {
-                stream.next().await
-            } else {
-                tokio::time::timeout(self.streaming_first_byte_timeout, stream.next())
+            let next = match deadline {
+                Some(deadline) => tokio::time::timeout_at(deadline, stream.next())
                     .await
                     .map_err(|_| {
                         ProxyError::Timeout(format!(
                             "Responses stream produced no semantic output within {}s",
                             self.streaming_first_byte_timeout.as_secs()
                         ))
-                    })?
+                    })?,
+                None => stream.next().await,
             };
 
             let Some(chunk) = next else {
@@ -601,11 +605,23 @@ pub(super) async fn upstream_error(
     // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
     let encoding = get_content_encoding(response.headers());
     let read = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES);
-    let raw = match deadline {
-        Some(at) => tokio::time::timeout_at(at, read)
-            .await
-            .map_err(|_| ProxyError::Timeout("Copilot Auto request deadline elapsed".into()))??,
-        None => read.await?,
+    // Headers already tell us whether to fail over. A stalled diagnostic
+    // body must not keep the next provider waiting indefinitely.
+    let limit = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let until = deadline.map_or(limit, |at| at.min(limit));
+    let raw = match tokio::time::timeout_at(until, read).await {
+        Ok(result) => result?,
+        Err(_) if deadline.is_some_and(|at| at <= limit) => {
+            return Err(ProxyError::Timeout(
+                "Copilot Auto request deadline elapsed".into(),
+            ));
+        }
+        Err(_) => {
+            return Ok(ProxyError::UpstreamError {
+                status: status_code,
+                body: None,
+            })
+        }
     };
     let decoded = match encoding {
         Some(encoding) => {

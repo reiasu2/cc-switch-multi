@@ -78,7 +78,6 @@ export function AboutSection({
     hasUpdate,
     updateInfo,
     checkUpdate,
-
     isChecking,
     autoUpdateSupported,
     autoUpdateDownloading,
@@ -184,7 +183,7 @@ export function AboutSection({
         closeButton: true,
       });
     }
-  }, [checkUpdate,hasUpdate,handleOpenReleaseNotes,t]);
+  }, [checkUpdate, hasUpdate, handleOpenReleaseNotes, t]);
 
   const displayVersion = version ?? t("common.unknown");
 
