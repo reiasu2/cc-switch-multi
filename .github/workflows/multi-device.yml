@@ -4,20 +4,16 @@ on:
     branches: [multi-device]
     paths:
       - .github/workflows/multi-device.yml
+      - scripts/build-multi-windows.ps1
       - package.json
   schedule:
     # GitHub can delay or drop individual scheduled events. Recheck every 8 hours.
     - cron: "17 3,11,19 * * *"
   workflow_dispatch:
-    inputs:
-      artifact_run:
-        description: "Optional run ID with tested binaries from the same source"
-        type: string
-        required: false
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.artifact_run && 'multi-stable-repack' || 'multi-stable' }}
+  group: multi-stable
   cancel-in-progress: false
 
 jobs:
@@ -26,14 +22,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: read
     outputs:
       version: ${{ steps.stable.outputs.version }}
       upstream: ${{ steps.stable.outputs.upstream }}
       sha: ${{ steps.stable.outputs.sha }}
       build: ${{ steps.stable.outputs.build }}
-      rebuild_arm: ${{ steps.stable.outputs.rebuild_arm }}
-      source: ${{ steps.stable.outputs.source }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -43,7 +36,6 @@ jobs:
         name: Merge only official stable releases
         env:
           GH_TOKEN: ${{ github.token }}
-          ARTIFACT_RUN: ${{ inputs.artifact_run }}
         run: |
           set -euo pipefail
           upstream=farion1231/cc-switch
@@ -95,23 +87,6 @@ jobs:
           version="${version%.*}.$(( ${version##*.} + 4 ))"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          source=$(git rev-parse HEAD)
-          if [[ -n "$ARTIFACT_RUN" ]]; then
-            [[ "$ARTIFACT_RUN" =~ ^[0-9]+$ ]]
-            run="repos/$GITHUB_REPOSITORY/actions/runs/$ARTIFACT_RUN"
-            source=$(gh api "$run" --jq 'select(.path==".github/workflows/multi-device.yml" and .head_branch=="multi-device" and .head_repository.full_name=="reiasu2/cc-switch" and (.status=="completed" or .status=="in_progress")) | .head_sha')
-            [[ "$source" =~ ^[0-9a-f]{40}$ ]]
-            git merge-base --is-ancestor "$source" HEAD
-            git diff --quiet "$source" HEAD -- . ':(exclude).github/workflows/multi-device.yml'
-            gh api "$run/jobs" --jq '.jobs[] | select(.conclusion=="success") | .name' > "$RUNNER_TEMP/verified-jobs"
-            for job in 'windows-2022, win-x64' 'windows-2022, native-tests'; do
-              grep -Fxq "build ($job)" "$RUNNER_TEMP/verified-jobs"
-            done
-            if ! grep -Eq '^build \(macos-15(-intel)?, aarch64-apple-darwin\)$' "$RUNNER_TEMP/verified-jobs"; then
-              echo "rebuild_arm=true" >> "$GITHUB_OUTPUT"
-            fi
-          fi
-          echo "source=$source" >> "$GITHUB_OUTPUT"
           if gh release view "multi-v$version" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' | grep -qx false; then
             echo "build=false" >> "$GITHUB_OUTPUT"
           else
@@ -119,20 +94,9 @@ jobs:
           fi
   build:
     needs: sync
-    if: needs.sync.outputs.build == 'true' && (!inputs.artifact_run || needs.sync.outputs.rebuild_arm == 'true')
-    strategy:
-      fail-fast: false
-      matrix:
-        # The Intel image has both macOS SDK targets, even when ARM capacity is exhausted.
-        include: >-
-          ${{ fromJSON(inputs.artifact_run &&
-              '[{"os":"macos-15-intel","arch":"aarch64-apple-darwin"}]' ||
-              '[{"os":"windows-2022","arch":"win-x64"},
-                {"os":"windows-2022","arch":"native-tests"},
-                {"os":"macos-15-intel","arch":"aarch64-apple-darwin"},
-                {"os":"macos-15-intel","arch":"x86_64-apple-darwin"}]') }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 85
+    if: needs.sync.outputs.build == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@v6
         with:
@@ -140,172 +104,57 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
-          node-version: "22"
+          node-version-file: .node-version
       - name: Prepare toolchains
         shell: bash
         run: |
           corepack enable
           corepack install
           rustc --version
-          if [[ "$RUNNER_OS" == "macOS" ]]; then rustup target add x86_64-apple-darwin aarch64-apple-darwin; fi
-          node - <<'NODE'
-          const fs = require("node:fs");
-          const version = "${{ needs.sync.outputs.version }}";
-          for (const file of ["src-tauri/tauri.conf.json", "package.json"]) {
-            const json = JSON.parse(fs.readFileSync(file, "utf8"));
-            json.version = version;
-            fs.writeFileSync(file, JSON.stringify(json, null, 2) + "\n");
-          }
-          // Windows file properties and Rust use the crate version.
-          for (const file of ["src-tauri/Cargo.toml", "src-tauri/Cargo.lock"]) {
-            const toml = fs.readFileSync(file, "utf8");
-            const appVersion = /^(name = "cc-switch"\r?\nversion = ")\d+\.\d+\.\d+"/m;
-            if (!appVersion.test(toml)) throw new Error("Missing app version in " + file);
-            fs.writeFileSync(file, toml.replace(appVersion, (_, prefix) => prefix + version + '"'));
-          }
-          NODE
-          pnpm install --frozen-lockfile
-          pnpm typecheck
-          TZ=Asia/Tokyo pnpm test:unit tests/lib/usageRange.test.ts tests/components/DeviceUsage.test.ts tests/components/UsageDashboard.smoke.test.tsx tests/components/UsageTrendChart.test.ts tests/components/UsageDateRangePicker.test.tsx tests/components/RequestDetailPanel.test.tsx tests/contexts/UpdateContext.autoUpdate.test.tsx
-      - name: Cache Rust dependencies by target
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri -> target
-          shared-key: multi-${{ matrix.arch }}
+          shared-key: multi-win-x64
           cache-workspace-crates: false
           cache-bin: false
-          save-if: ${{ github.ref == 'refs/heads/multi-device' }}
-      - name: Build Windows x64
-        if: matrix.arch == 'win-x64'
+      - name: Test and package Windows x64
         shell: pwsh
-        run: |
-          pnpm tauri build --bundles msi
-          if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          $exe = Get-Item -LiteralPath src-tauri/target/release/cc-switch.exe
-          if ($exe.VersionInfo.ProductVersion -ne '${{ needs.sync.outputs.version }}') {throw "Windows executable version mismatch"}
-          $msi = @(Get-ChildItem -Path src-tauri/target/release/bundle/msi/*.msi)
-          if ($msi.Count -ne 1) {throw "MSI missing"}
-          New-Item -ItemType Directory -Path out | Out-Null
-          Copy-Item -LiteralPath $msi[0].FullName -Destination 'out/CC-Switch-Multi-${{ needs.sync.outputs.version }}-Windows-x64.msi'
-      - name: Verify native encryption and isolated statistics
-        if: matrix.arch == 'native-tests'
-        shell: pwsh
-        env:
-          CARGO_PROFILE_TEST_DEBUG: 0
-          CARGO_PROFILE_TEST_INCREMENTAL: "false"
-        run: |
-          pnpm build:renderer
-          if ($LASTEXITCODE) {exit $LASTEXITCODE}
-          cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- commands::device_sync:: database::dao::usage_rollup:: services::usage_stats::tests::test_get_daily_trends services::usage_stats::tests::test_get_first_usage_date services::usage_stats::tests::test_get_usage_summary_excludes_partial_rollup stepcode_migration_adds_enabled_stepcode_to_v31_and_fresh_databases
-      - name: Build Apple Silicon app
-        if: matrix.arch == 'aarch64-apple-darwin'
-        run: |
-          pnpm tauri build --bundles app --target aarch64-apple-darwin
-          app="src-tauri/target/aarch64-apple-darwin/release/bundle/macos/CC Switch Multi.app"
-          test -d "$app"
-          mkdir out
-          ditto -c -k --sequesterRsrc --keepParent "$app" out/arm-app.zip
-      - name: Build Intel component
-        if: matrix.arch == 'x86_64-apple-darwin'
-        run: |
-          pnpm tauri build --no-bundle --target x86_64-apple-darwin
-          mkdir out
-          cp src-tauri/target/x86_64-apple-darwin/release/cc-switch out/intel-bin
-      - uses: actions/upload-artifact@v7
-        if: matrix.arch != 'native-tests'
-        with:
-          name: multi-${{ matrix.arch }}
-          path: out/*
-          if-no-files-found: error
-          retention-days: 7
-  publish:
-    needs: [sync, build]
-    if: >-
-      !cancelled() && needs.sync.result == 'success' && needs.sync.outputs.build == 'true' &&
-      (needs.build.result == 'success' || (inputs.artifact_run && needs.build.result == 'skipped'))
-    # Universal packaging does not require another ARM runner.
-    runs-on: macos-15-intel
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      # Verify the Intel result here so the missing ARM build can run in parallel.
-      - name: Verify the Intel build from the original run
-        if: inputs.artifact_run
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ORIGINAL_RUN: ${{ inputs.artifact_run }}
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ORIGINAL_RUN/jobs" \
-            --jq '.jobs[] | select(.conclusion=="success") | .name' \
-            | grep -Fx 'build (macos-15-intel, x86_64-apple-darwin)'
-      - uses: actions/download-artifact@v8
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.artifact_run || github.run_id }}
-          pattern: multi-*
-          merge-multiple: true
-          path: out
-      - uses: actions/download-artifact@v8
-        if: needs.sync.outputs.rebuild_arm == 'true'
-        with:
-          name: multi-aarch64-apple-darwin
-          path: out
-      - name: Assemble the universal app and verify both architectures
-        working-directory: out
-        run: |
-          set -euo pipefail
-          ditto -x -k arm-app.zip .
-          app="CC Switch Multi.app"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "${{ needs.sync.outputs.version }}"
-          bin="$app/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")"
-          lipo -create "$bin" intel-bin -output universal
-          install -m 755 universal "$bin"
-          lipo "$bin" -verify_arch arm64 x86_64
-          codesign --force --deep -s - "$app"
-          codesign --verify --strict --deep "$app"
-          ditto -c -k --sequesterRsrc --keepParent "$app" "CC-Switch-Multi-${{ needs.sync.outputs.version }}-macOS-universal.zip"
-      - name: Calculate package checksums
-        working-directory: out
-        env:
-          VERSION: ${{ needs.sync.outputs.version }}
-        run: |
-          set -euo pipefail
-          win="CC-Switch-Multi-$VERSION-Windows-x64.msi"
-          mac="CC-Switch-Multi-$VERSION-macOS-universal.zip"
-          test -s "$win" && test -s "$mac"
-          shasum -a 256 "$win" "$mac" > SHA256SUMS.txt
+        run: ./scripts/build-multi-windows.ps1 -Version '${{ needs.sync.outputs.version }}'
       - uses: actions/upload-artifact@v7
         with:
           name: checked-installers
           path: |
-            out/CC-Switch-Multi-*.msi
-            out/CC-Switch-Multi-*-macOS-universal.zip
+            out/CC-Switch-Multi-*-Windows-x64.msi
             out/SHA256SUMS.txt
-          retention-days: 3
           if-no-files-found: error
-      - name: Release both platforms together
+          retention-days: 7
+  publish:
+    needs: [sync, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: checked-installers
+          path: out
+      - name: Publish verified Windows installer
         working-directory: out
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.sync.outputs.version }}
           SHA: ${{ needs.sync.outputs.sha }}
-          SOURCE: ${{ needs.sync.outputs.source }}
           UPSTREAM: ${{ needs.sync.outputs.upstream }}
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/branches/multi-device" --jq .commit.sha)" = "$SHA"
           win="CC-Switch-Multi-$VERSION-Windows-x64.msi"
-          mac="CC-Switch-Multi-$VERSION-macOS-universal.zip"
           tag="multi-v$VERSION"
+          test -s "$win"
+          sha256sum "$win" | diff - SHA256SUMS.txt
           actual=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq ".[] | select(.ref==\"refs/tags/$tag\") | .object.sha")
           if [[ -z "$actual" ]]; then
-            test "$SOURCE" = "$SHA"
-            actual=$(gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$SOURCE" --jq .object.sha)
+            actual=$(gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA" --jq .object.sha)
           fi
-          test "$actual" = "$SOURCE"
-          shasum -a 256 -c SHA256SUMS.txt
-          gh release create "multi-v$VERSION" "$win" "$mac" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于[官方稳定版 v${UPSTREAM}](https://github.com/farion1231/cc-switch/releases/tag/v${UPSTREAM})。保留设备同步、分设备用量和北京时间统计。更新提示和数据库不兼容页面均指向 CC Switch Multi。
-
-          请先退出正在运行的 CC Switch 和 CC Switch Multi，再安装对应系统的包。已有设备无需重新配对。Windows 使用 x64 MSI，macOS 通用包支持 Apple 芯片和 Intel。请用 SHA256SUMS.txt 核验下载。个人构建，未经 Windows 代码签名或 Apple 公证。"
+          test "$actual" = "$SHA"
+          gh release create "$tag" "$win" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "CC Switch Multi v$VERSION" --notes "基于[官方稳定版 v${UPSTREAM}](https://github.com/farion1231/cc-switch/releases/tag/v${UPSTREAM})。保留多设备同步和北京时间用量统计。仅提供 Windows x64 安装包。请先退出 CC Switch 和 CC Switch Multi，再运行 MSI 升级。已有设备无需重新配对。个人构建，未做 Windows 代码签名。"
