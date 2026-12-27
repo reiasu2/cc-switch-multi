@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository == 'reiasu2/cc-switch' && github.ref == 'refs/heads/multi-device'
+    if: github.repository == 'reiasu2/cc-switch-multi' && github.ref == 'refs/heads/multi-device'
     runs-on: ubuntu-latest
     permissions:
       contents: write

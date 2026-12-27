@@ -51,7 +51,7 @@ export async function checkForUpdate(
 > {
   const currentVersion = await getVersion();
   const response = await fetch(
-    "https://api.github.com/repos/reiasu2/cc-switch/releases/latest",
+    "https://api.github.com/repos/reiasu2/cc-switch-multi/releases/latest",
     {
       credentials: "omit",
       cache: "no-store",

@@ -84,7 +84,7 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
 pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
     crate::host_open::open_url(
         &handle,
-        "https://github.com/reiasu2/cc-switch/releases/latest",
+        "https://github.com/reiasu2/cc-switch-multi/releases/latest",
     )
     .map_err(|e| format!("打开更新页面失败: {e}"))?;
 

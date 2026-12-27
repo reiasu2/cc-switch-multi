@@ -138,13 +138,13 @@ export function AboutSection({
 
       if (!displayVersion) {
         await settingsApi.openExternal(
-          "https://github.com/reiasu2/cc-switch/releases",
+          "https://github.com/reiasu2/cc-switch-multi/releases",
         );
         return;
       }
 
       await settingsApi.openExternal(
-        `https://github.com/reiasu2/cc-switch/releases/tag/multi-${displayVersion}`,
+        `https://github.com/reiasu2/cc-switch-multi/releases/tag/multi-${displayVersion}`,
       );
     } catch (error) {
       console.error("[AboutSection] Failed to open release notes", error);
