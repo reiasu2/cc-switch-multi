@@ -6,6 +6,8 @@ on:
     paths:
       - .github/workflows/multi-device.yml
       - scripts/build-multi-windows.ps1
+      - scripts/merge_multi.py
+      - scripts/test_merge_multi.py
       - package.json
   schedule:
     # GitHub can delay or drop individual scheduled events. Recheck every 8 hours.
@@ -33,6 +35,8 @@ jobs:
         with:
           ref: multi-device
           fetch-depth: 0
+      - name: Test Multi merge rules
+        run: python3 -B scripts/test_merge_multi.py
       - id: stable
         name: Merge only official stable releases
         env:
@@ -53,21 +57,15 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git merge --no-ff --no-commit "$stable" || git rev-parse --verify MERGE_HEAD
-            # Only the maintained fork workflows may run with write access.
-            git restore --source=HEAD --staged --worktree -- .github/workflows
-            if git ls-files -u -- src-tauri/tauri.conf.json | grep -q .; then
-              base=$(git merge-base HEAD "$stable")
-              file=src-tauri/tauri.conf.json
-              # Normalize the adjacent version line, then merge unrelated upstream settings.
-              for rev in "$base" HEAD; do
-                git show "$rev:$file" | sed -E 's/^  "version": "[^"]+",/  "version": "'"$version"'",/' > "$RUNNER_TEMP/$rev.json"
-              done
-              git show "$stable:$file" > "$RUNNER_TEMP/stable.json"
-              git merge-file -p "$RUNNER_TEMP/HEAD.json" "$RUNNER_TEMP/$base.json" "$RUNNER_TEMP/stable.json" > "$file"
-              git add "$file"
-            fi
+            # Run only Multi's own resolver in this write-enabled job.
+            git restore --source=HEAD --staged --worktree -- .github/workflows \
+              scripts/merge_multi.py scripts/test_merge_multi.py scripts/build-multi-windows.ps1
+            python3 -I -B scripts/merge_multi.py
             if test -n "$(git diff --name-only --diff-filter=U)"; then
-              git diff --name-only --diff-filter=U
+              {
+                echo "### Manual merge needed for $tag"
+                git diff --name-only --diff-filter=U | sed 's/^/- /'
+              } | tee -a "$GITHUB_STEP_SUMMARY"
               echo "::error::Merge conflict. No changes were pushed."
               exit 1
             fi
