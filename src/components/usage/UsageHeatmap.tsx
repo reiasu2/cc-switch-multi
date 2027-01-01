@@ -10,6 +10,7 @@ import { useTranslation } from "react-i18next";
 import { ChevronDown, Loader2, X } from "lucide-react";
 import { usageClock, usageDayStart, USAGE_TIME_ZONE } from "@/lib/usageRange";
 import { Button } from "@/components/ui/button";
+import { HelpTip } from "@/components/ui/help-tip";
 import { Notice } from "@/components/ui/notice";
 import { useUsageFirstDate, useUsageTrends } from "@/lib/query/usage";
 import { cn } from "@/lib/utils";
@@ -27,6 +28,7 @@ import {
   hitRateOf,
   type UsageTrendStatLike,
 } from "./UsageTrendChart";
+import { buildHeatThresholds, heatLevelOf, weekdayIndex } from "./heatLevels";
 import { UsageTooltipCard } from "./UsageTooltipCard";
 import { useMoneyFormat } from "@/hooks/useMoneyFormat";
 import type { UsageMetric } from "./rememberedChoice";
@@ -87,11 +89,6 @@ function dayKey(date: Date): string {
   return usageClock(date.getTime()).toISOString().slice(0, 10);
 }
 
-/** 周一为一周第一天：0 = 周一 … 6 = 周日 */
-function weekdayIndex(date: Date): number {
-  return (usageClock(date.getTime()).getUTCDay() + 6) % 7;
-}
-
 function daysBetween(from: Date, to: Date): number {
   return (startOfDay(to).getTime() - startOfDay(from).getTime()) / DAY_MS;
 }
@@ -105,7 +102,7 @@ function addDays(date: Date, days: number): Date {
  * 再往前每段 53 周，首尾相接。
  */
 function spanStart(today: Date, index: number): Date {
-  const thisMonday = addDays(today, -weekdayIndex(today));
+  const thisMonday = addDays(today, -weekdayIndex(usageClock(today.getTime())));
   return addDays(thisMonday, -((WEEKS - 1) * 7 + index * WEEKS * 7));
 }
 
@@ -340,25 +337,6 @@ function heatValue(
   return value > 0 ? value : null;
 }
 
-/** 按有数据的天的四分位分档，避免个别高峰日把其余格子都压成最浅 */
-function buildThresholds(values: (number | null)[]): number[] {
-  const sorted = values
-    .filter((v): v is number => v != null)
-    .sort((a, b) => a - b);
-  if (sorted.length === 0) return [Infinity, Infinity, Infinity];
-  const at = (q: number) =>
-    sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
-  return [at(0.25), at(0.5), at(0.75)];
-}
-
-function levelOf(value: number | null, thresholds: number[]): number {
-  if (value == null) return 0;
-  if (value <= thresholds[0]) return 1;
-  if (value <= thresholds[1]) return 2;
-  if (value <= thresholds[2]) return 3;
-  return 4;
-}
-
 function cellStyle(level: number) {
   return level === 0
     ? undefined
@@ -571,7 +549,7 @@ export function UsageHeatmap({
     const days = spans
       .flatMap((span) => span.weeks.flat())
       .filter((cell) => !cell.future);
-    const thresholds = buildThresholds(days.map((cell) => cell.value));
+    const thresholds = buildHeatThresholds(days.map((cell) => cell.value));
 
     return { spans, thresholds, byDay, today };
   }, [trends, metric, spanCount]);
@@ -686,21 +664,16 @@ export function UsageHeatmap({
       }}
       className="relative px-4 pb-3 pt-5"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h2
-            id="usage-heatmap-title"
-            className="m-0 text-body font-semibold text-fg-1"
-          >
-            {t("usage.heatmap.title")}
-          </h2>
-          <p className="m-0 text-caption text-fg-3">
-            {t("usage.heatmap.subtitle")}
-          </p>
-        </div>
-        <span className="select-none text-caption text-fg-3">
-          {t("usage.heatmap.rangeHint")}
-        </span>
+      <div className="flex items-center gap-1">
+        <h2
+          id="usage-heatmap-title"
+          className="m-0 text-body font-semibold text-fg-1"
+        >
+          {t("usage.heatmap.title")}
+        </h2>
+        <HelpTip title={t("usage.heatmap.title")}>
+          {t("usage.heatmap.help")}
+        </HelpTip>
       </div>
 
       {isLoading ? (
@@ -758,7 +731,7 @@ export function UsageHeatmap({
                           />
                         );
                       }
-                      const level = levelOf(cell.value, heat.thresholds);
+                      const level = heatLevelOf(cell.value, heat.thresholds);
                       const isSelected = isDayInHeatmapRange(
                         cell.date,
                         selectedRange,

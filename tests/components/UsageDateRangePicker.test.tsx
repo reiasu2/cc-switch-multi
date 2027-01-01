@@ -246,18 +246,22 @@ describe("UsageDateRangePicker full-day selection", () => {
     fireEvent.click(button!);
   }
 
-  it("uses the full Beijing day when a single calendar date is selected", () => {
-    const onApply = renderOpen({ preset: "1d" });
-    clickJuneDay(1);
-    fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
+  // 6 月 22 日是模拟的今天，也应包含最后 59 秒。
+  it.each([1, 22])(
+    "uses the full Beijing day when selecting June %i",
+    (day) => {
+      const onApply = renderOpen({ preset: "1d" });
+      clickJuneDay(day);
+      fireEvent.click(screen.getByRole("button", { name: "common.confirm" }));
 
-    expect(onApply).toHaveBeenCalledWith({
-      preset: "custom",
-      customStartDate: toTs(new Date("2026-06-01T00:00:00+08:00")),
-      customEndDate: toTs(new Date("2026-06-01T23:59:59+08:00")),
-      liveEndTime: false,
-    });
-  });
+      expect(onApply).toHaveBeenCalledWith({
+        preset: "custom",
+        customStartDate: Date.UTC(2026, 5, day, -8) / 1000,
+        customEndDate: Date.UTC(2026, 5, day, 15, 59, 59) / 1000,
+        liveEndTime: false,
+      });
+    },
+  );
 
   it("defaults an edited end date to the end of that Beijing day", () => {
     const start = toTs(new Date("2026-06-01T00:00:00+08:00"));
