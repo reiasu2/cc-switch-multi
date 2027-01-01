@@ -1,17 +1,6 @@
 name: CC Switch Multi
 run-name: Windows x64 · ${{ github.event_name }} · ${{ github.ref_name }}
 on:
-  push:
-    branches: [multi-device]
-    paths:
-      - .github/workflows/multi-device.yml
-      - scripts/build-multi-windows.ps1
-      - scripts/merge_multi.py
-      - scripts/test_merge_multi.py
-      - package.json
-  schedule:
-    # GitHub can delay or drop individual scheduled events. Recheck every 8 hours.
-    - cron: "17 3,11,19 * * *"
   workflow_dispatch:
 permissions:
   contents: read
